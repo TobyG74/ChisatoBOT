@@ -11,7 +11,7 @@ export default {
 ✍️ Set custom leave message for members who left
 
 📝 *Available Variables:*
-• @user - Tag member who left
+• @user - Show member who left without tagging
 • @group - Group name
 • @ownergroup - Tag group owner
 • @mention - Tag specific member (example: @628131473923)

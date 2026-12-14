@@ -251,8 +251,12 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
                     `Registered ${commands.size} Commands — connecting...`
                 );
             } else if (connection === "close") {
-                let reason = new Boom(lastDisconnect?.error)?.output
+                this.readyAt = 0;
+                const reason = new Boom(lastDisconnect?.error)?.output
                     ?.statusCode;
+                this.logger.warn(
+                    `WhatsApp connection closed (${reason}): ${lastDisconnect?.error?.message || "Unknown error"}`
+                );
                 switch (reason) {
                     case DisconnectReason.restartRequired:
                         // Normal post-pairing restart — reconnect fast, no backoff.
@@ -279,15 +283,12 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
                     case DisconnectReason.forbidden:
                         this.logger.status(
                             `${reason}`,
-                            "FORBIDDEN (403) — the account appears blocked/banned by WhatsApp."
+                            "FORBIDDEN (403): WhatsApp rejected the connection. Check account access on the phone."
                         );
                         this.logger.status(
                             `${reason}`,
-                            "Clearing session automatically — re-login (QR/pairing) required. Use a different number if this one stays blocked."
+                            "Auto-reconnect stopped. Session preserved for diagnosis."
                         );
-                        await clearState();
-                        tryConnect = 0;
-                        scheduleReconnect(`${reason}`, { backoff: false });
                         break;
 
                     case DisconnectReason.unavailableService:
@@ -296,7 +297,7 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
                         } else {
                             this.logger.status(
                                 `${reason}`,
-                                "Service still unavailable after several attempts. Auto-reconnect paused — restart manually if it persists."
+                                "Service unavailable (503) after several attempts. Session preserved; auto-reconnect paused. Restart manually after checking the connection."
                             );
                         }
                         break;
@@ -308,11 +309,8 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
                         } else {
                             this.logger.status(
                                 `${reason}`,
-                                "Session unrecoverable — clearing session. Re-scan QR / re-pair required."
+                                "Session could not reconnect. Auto-reconnect stopped; session preserved for diagnosis."
                             );
-                            await clearState();
-                            tryConnect = 0;
-                            scheduleReconnect(`${reason}`, { backoff: false });
                         }
                         break;
 
@@ -324,18 +322,12 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
                     default:
                         {
                             if (tryConnect < 2) {
-                                tryConnect++;
-                                this.logger.status(
-                                    `${reason || "Unknown"}`,
-                                    `Connection error! Retry attempt ${tryConnect}/2 in 3s...`
-                                );
-                                setTimeout(() => this.connect(), 3000);
+                                scheduleReconnect(`${reason || "Unknown"}`);
                             } else {
                                 this.logger.status(
                                     `${reason || "Unknown"}`,
-                                    "Max retries reached. Please re-scan QR!"
+                                    "Max retries reached. Auto-reconnect stopped; session preserved for diagnosis."
                                 );
-                                await clearState();
                             }
                         }
                         break;

@@ -1002,6 +1002,15 @@ export class GroupUpdateHandler {
             const memberCount = groupMetadata.participants?.length ?? 0;
             const groupOwner = groupMetadata.owner || "";
             const customMessage = groupSettings?.leaveMessage;
+            const departedUsers = new Set(participants.map(jidUserPart));
+            for (const member of groupMetadata.participants || []) {
+                const identifiers = [member.id, member.lid, member.phoneNumber]
+                    .filter(Boolean)
+                    .map(jidUserPart);
+                if (identifiers.some((user) => departedUsers.has(user))) {
+                    identifiers.forEach((user) => departedUsers.add(user));
+                }
+            }
 
             // Let the membership change settle; don't react in the same instant.
             await settleDelay();
@@ -1011,15 +1020,12 @@ export class GroupUpdateHandler {
             }
 
             if (participants.length > MAX_EVENT_MEDIA) {
-                const mentions = [...participants];
                 const names = participants
-                    .map((u) => `@${u.split("@")[0]}`)
+                    .map(jidUserPart)
                     .join(", ");
                 await Chisato.sendText(
                     from,
-                    `👋 ${names} left *${groupName}*. Remaining members: ${memberCount}`,
-                    null,
-                    { mentions }
+                    `👋 ${names} left *${groupName}*. Remaining members: ${memberCount}`
                 ).catch((error) =>
                     logger.error(
                         `Failed to send combined leave for ${from}: ${
@@ -1045,11 +1051,11 @@ export class GroupUpdateHandler {
                     const username = userNumber.split("@")[0];
 
                     let caption: string;
-                    const mentions: string[] = [userNumber];
+                    const mentions: string[] = [];
 
                     if (customMessage) {
                         caption = customMessage
-                            .replace(/@user/g, `@${username}`)
+                            .replace(/@user/g, username)
                             .replace(/@group/g, groupName)
                             .replace(
                                 /@ownergroup/g,
@@ -1076,9 +1082,12 @@ export class GroupUpdateHandler {
                             }
                         }
                     } else {
-                        caption = `👋 Goodbye *@${username}*!\n\nThanks for being part of *${groupName}*\n\nRemaining members: ${memberCount}`;
+                        caption = `👋 Goodbye *${username}*!\n\nThanks for being part of *${groupName}*\n\nRemaining members: ${memberCount}`;
                     }
 
+                    const remainingMentions = mentions.filter(
+                        (jid) => !departedUsers.has(jidUserPart(jid))
+                    );
                     if (!isSocketReady(Chisato)) break;
                     if (allowEventMedia()) {
                         const leaveBuffer = await createLeaveImage(
@@ -1089,11 +1098,11 @@ export class GroupUpdateHandler {
                             groupSettings?.leaveConfig
                         );
                         await Chisato.sendImage(from, leaveBuffer, caption, null, {
-                            mentions,
+                            mentions: remainingMentions,
                         });
                     } else {
                         // Over the media budget — degrade to text.
-                        await Chisato.sendText(from, caption, null, { mentions });
+                        await Chisato.sendText(from, caption, null, { mentions: remainingMentions });
                     }
                 } catch (error) {
                     logger.error(
@@ -1104,12 +1113,11 @@ export class GroupUpdateHandler {
                         }`
                     );
 
+                    if (!isSocketReady(Chisato)) break;
                     const username = userNumber.split("@")[0];
                     await Chisato.sendText(
                         from,
-                        `「 *GROUP LEAVE* 」\n\nByee @${username} — goodbye and see you again`,
-                        null,
-                        { mentions: [userNumber] }
+                        `「 *GROUP LEAVE* 」\n\nByee ${username} — goodbye and see you again`
                     ).catch(() => {});
                 }
             }
