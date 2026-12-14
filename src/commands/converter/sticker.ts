@@ -7,46 +7,31 @@ export default {
     alias: ["stk", "stc", "stiker", "s"],
     usage: "[option]",
     category: "converter",
-    description: "Convert Image / Video to Sticker",
+    description: "Convert images or videos to stickers, with sound from videos",
     cooldown: 2,
     async run({ Chisato, args, from, message, prefix }) {
         await Chisato.sendReaction(from, "⏳", message.key);
         try {
-            let { quoted } = message;
-            let buffer: Buffer | null;
-            let type = args[0] as StickerType;
+            const { quoted } = message;
+            const media = [message, quoted].find(
+                (item) => item?.type === "imageMessage" || item?.type === "videoMessage"
+            );
+            const type = (args[0] || "default") as StickerType;
             const { stickers }: Config = JSON.parse(fs.readFileSync("./config.json", "utf-8"));
-            if (message?.type === "imageMessage" || quoted?.type === "imageMessage") {
-                buffer = quoted !== null ? await quoted.download() : await message.download();
+            if (media) {
+                const isVideo = media.type === "videoMessage";
+                if (isVideo && media.message.videoMessage?.seconds > 10) {
+                    await Chisato.sendReaction(from, "❌", message.key);
+                    return Chisato.sendText(from, "Video can be up to 10 seconds long.", message);
+                }
                 await Chisato.sendMediaAsSticker(
                     from,
-                    { pack: stickers.packname, author: stickers.author },
-                    buffer,
-                    type || "default",
-                    false,
+                    { pack: stickers.packname, author: stickers.author, withAudio: true },
+                    await media.download(),
+                    type,
+                    isVideo,
                     message
                 );
-                buffer = null;
-            } else if (message?.type === "videoMessage" || quoted?.type === "videoMessage") {
-                const seconds =
-                    quoted !== null ? quoted.message[quoted.type].seconds : message.message[message.type].seconds;
-                if (seconds > 10)
-                    return Chisato.sendText(
-                        from,
-                        "Sorry, The video your sent is too long, Maksimum 10 Seconds!",
-                        message
-                    );
-                buffer = quoted !== null ? await quoted.download() : await message.download();
-                
-                await Chisato.sendMediaAsSticker(
-                    from,
-                    { pack: stickers.packname, author: stickers.author },
-                    buffer,
-                    type || "default",
-                    true ,
-                    message,
-                );
-                buffer = null;
             } else {
                 await Chisato.sendReaction(from, "❌", message.key);
                 let text = `*「 STICKER CONVERTER 」*\n\n`;
@@ -59,7 +44,7 @@ export default {
                 text += `• ${prefix}sticker (reply to image/video)\n`;
                 text += `• ${prefix}sticker full (full size sticker)\n`;
                 text += `• ${prefix}sticker circle (circle shaped sticker)\n\n`;
-                text += `⚠️ *Note:* Video maximum 10 seconds\n`;
+                text += `⚠️ *Note:* Video maximum 10 seconds. Video stickers use the first 5 seconds of the original audio.\n`;
                 text += `✨ Powered by ChisatoBOT`;
                 await Chisato.sendText(from, text, message);
                 return;

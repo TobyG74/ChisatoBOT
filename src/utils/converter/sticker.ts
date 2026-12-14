@@ -8,6 +8,7 @@ import path from "path";
 import { createCanvas, loadImage, SKRSContext2D } from "@napi-rs/canvas";
 import Wrap from "canvas-text-wrapper";
 import { exec, execFile } from "child_process";
+import { createHash } from "crypto";
 import { promisify } from "util";
 import sharp from "sharp";
 import webpmux from "node-webpmux";
@@ -274,7 +275,7 @@ export class StickerGenerator {
             }
             
             if (isVideo) {
-                return await this.videoToSticker(buffer, type, quality, pack, author);
+                return (await this.createVideoSticker(buffer, type, quality, pack, author)).sticker;
             }
 
             const stickerBuffer = await this.imageToSticker(buffer, type, quality);
@@ -329,36 +330,55 @@ export class StickerGenerator {
     }
 
     /**
-     * Convert video to animated WebP sticker
-     * @param buffer - Video buffer
-     * @param type - Sticker type
-     * @param quality - Video quality
-     * @returns Buffer of animated WebP sticker
+     * Convert video to animated WebP, optionally preserving the first five seconds of audio.
      */
-    private static async videoToSticker(
+    static async createVideoSticker(
         buffer: Buffer,
         type: StickerType,
         quality: number,
         pack: string,
-        author: string
-    ): Promise<Buffer> {
-        const tempDir = fs.mkdtempSync(path.join(process.cwd(), "temp", "video-sticker-"));
+        author: string,
+        withAudio = false
+    ): Promise<{ sticker: Buffer; audio?: { buffer: Buffer; seconds: number } }> {
+        const tempRoot = path.join(process.cwd(), "temp");
+        fs.mkdirSync(tempRoot, { recursive: true });
+        const tempDir = fs.mkdtempSync(path.join(tempRoot, "video-sticker-"));
         const tempInput = path.join(tempDir, "input.mp4");
         const tempOutput = path.join(tempDir, "output.webp");
 
         try {
             fs.writeFileSync(tempInput, buffer);
 
-            const { stdout: durationOutput } = await execFileAsync("ffprobe", [
-                "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", tempInput
+            const { stdout } = await execFileAsync("ffprobe", [
+                "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "format=duration:stream=index", "-of", "json", tempInput
             ]);
-            const duration = parseFloat(durationOutput.trim());
+            const { format, streams } = JSON.parse(stdout);
+            const duration = Number(format?.duration);
             if (!Number.isFinite(duration) || duration <= 0) {
                 throw new Error("Unable to determine video duration");
             }
             if (duration > 10) {
                 throw new Error(`Video duration (${duration.toFixed(2)}s) exceeds maximum 10 seconds`);
+            }
+
+            let audio: { buffer: Buffer; seconds: number } | undefined;
+            let soundHash: string | undefined;
+            if (withAudio && streams?.length) {
+                const audioPath = path.join(tempDir, "sound.ogg");
+                await execFileAsync("ffmpeg", [
+                    "-hide_banner", "-loglevel", "error", "-nostdin", "-i", tempInput,
+                    "-map", "0:a:0", "-t", "5", "-map_metadata", "-1",
+                    "-c:a", "libopus", "-ar", "48000", "-ac", "1", "-b:a", "32k", "-vbr", "off", audioPath
+                ]);
+                const { stdout: audioDuration } = await execFileAsync("ffprobe", [
+                    "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", audioPath
+                ]);
+                const seconds = Number(audioDuration.trim());
+                if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("Unable to determine sticker audio duration");
+                audio = { buffer: fs.readFileSync(audioPath), seconds: Math.ceil(Math.min(seconds, 5)) };
+                soundHash = createHash("sha256").update(audio.buffer).digest("base64");
             }
 
             let filter = "crop=min(iw\\,ih):min(iw\\,ih),scale=512:512";
@@ -378,7 +398,7 @@ export class StickerGenerator {
                     "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(frameQuality),
                     "-compression_level", "6", "-loop", "0", "-an", tempOutput
                 ]);
-                const result = await this.addMetadata(fs.readFileSync(tempOutput), pack, author);
+                const result = await this.addMetadata(fs.readFileSync(tempOutput), pack, author, soundHash);
                 const image = new webpmux.Image();
                 await image.load(result);
                 if (!image.hasAnim || image.frames.length < 2) {
@@ -388,7 +408,7 @@ export class StickerGenerator {
                 if (animationDuration >= 10000) {
                     throw new Error("Animated sticker duration must be below 10 seconds");
                 }
-                if (result.length < 1000000) return result;
+                if (result.length + (audio?.buffer.length ?? 0) < 1000000) return { sticker: result, audio };
             }
             throw new Error("Animated sticker is still above 1 MB after compression; try a shorter video");
         } finally {
@@ -403,13 +423,14 @@ export class StickerGenerator {
      * @param author - Author name
      * @returns Buffer with EXIF metadata
      */
-    static async addMetadata(buffer: Buffer, pack: string, author: string): Promise<Buffer> {
+    static async addMetadata(buffer: Buffer, pack: string, author: string, soundHash?: string): Promise<Buffer> {
         try {
             const data: Record<string, string> = {};
 
             data['sticker-pack-id'] = 'com.chisatobot.sticker';
             data['sticker-pack-name'] = pack || 'ChisatoBOT';
             data['sticker-pack-publisher'] = author || 'TobyG74';
+            if (soundHash) data['sound-sha256'] = soundHash;
 
             const exif = Buffer.concat([
                 Buffer.from([
@@ -430,6 +451,7 @@ export class StickerGenerator {
             if (img.hasAnim && img.hasAlpha) result[20] |= 0x10;
             return result;
         } catch (error) {
+            if (soundHash) throw error;
             console.error('Failed to add metadata:', error);
             return buffer;
         }

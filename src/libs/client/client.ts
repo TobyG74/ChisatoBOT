@@ -44,6 +44,7 @@ import { useMultiAuthState, useSingleAuthState } from "../../auth";
 import fileType from "file-type";
 const { fromBuffer } = fileType;
 import { StickerGenerator, StickerType } from "../../utils/converter/sticker";
+import { sendSoundSticker } from "../../utils/converter/sound-sticker";
 
 /** Extensions */
 import "../../shared/extensions/string.extensions";
@@ -672,13 +673,20 @@ export class Client extends (EventEmitter as new () => TypedEventEmitter<Events>
 
     public sendMediaAsSticker = async (
         jid: string,
-        options: { pack: string; author: string },
+        options: { pack: string; author: string; withAudio?: boolean },
         buffer: Buffer,
         type: StickerType,
         isVideo?: boolean,
         quoted?: MessageSerialize
     ) => {
         try {
+            if (isVideo && options.withAudio) {
+                const { sticker, audio } = await StickerGenerator.createVideoSticker(
+                    buffer, type, 50, options.pack, options.author, true
+                );
+                if (audio) return await sendSoundSticker(this, jid, sticker, audio, quoted);
+                return await this.sendMessage!(jid, { sticker, isAnimated: true }, { quoted });
+            }
             const stickerBuffer = await StickerGenerator.createSticker(buffer, {
                 type: type || "default",
                 pack: options.pack,
